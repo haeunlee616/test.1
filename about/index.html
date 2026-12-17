@@ -6,7 +6,10 @@
 <title>Printing — Exhibition Loop</title>
 <style>
   html,body{margin:0;height:100%;background:#0F0F0E;overflow:hidden;cursor:none}
-  svg{display:block;width:100vw;height:100vh}
+  /* 데스크톱용: 무대(1920x1080)를 16:9 그대로 창 가운데에 맞춰 넣고, 그 밖으로 삐져나온 이미지는 잘라냄(창 비율이 달라도 같은 구도).
+     남는 가장자리는 배경색(#0F0F0E)으로 채워짐 */
+  #stage{display:block;position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
+      width:min(100vw,calc(100vh*16/9));height:min(100vh,calc(100vw*9/16));overflow:hidden}
   .rv{opacity:0;transform-box:fill-box;transform-origin:50% 50%}
   .rv[data-k="wipe"]{transform-origin:0 50%;transform:scaleX(0)}
   #ul{transform-box:fill-box;transform-origin:0 50%;opacity:0;transform:scaleX(0)}
@@ -128,13 +131,16 @@
   // 4~6번 모션 속도 배율(1.0 = 1~3번과 같은 속도). 클수록 느리고 차분해집니다.
   const SLOW = {3: 1.6, 4: 1.4, 5: 1.6};
 
+  // 카메라 위치: 확대율 s 로 줄일 땐 가로 가운데(x=960)를 기준으로 맞춤
+  const camT = (y, sc = 1) => sc === 1 ? `translateY(${-y}px)` : `translate(${960 * (1 - sc)}px,${-y * sc}px) scale(${sc})`;
+
   // 세로로 긴 페이지: 카메라가 멈췄다 내려가기를 반복. y = 화면 맨 위가 가리키는 위치
   const TALL = {
+    // y = 화면 맨 위가 가리키는 위치, s = 확대율(생략하면 1). 데스크톱(16:9) 기준으로 위아래에 이미지가 어정쩡하게 잘리지 않도록 맞춤
     3: {top: 4500, last: 'finale', stops: [
-      {y: 520,  move: 1900, hold: 3200},                // 사전 목업 전체
-      {y: 1620, move: 2300, hold: 2400, g: 'pages'},    // 사전 내지 1행
-      {y: 2240, move: 1900, hold: 2600},                // 사전 내지 2행
-      {y: 3100, move: 2700, hold: 5500, g: 'finale'},   // 총 6종 + 포스터(부채꼴 펼침 완료 후 머무는 시간)
+      {y: 600,  move: 1900, hold: 3600},                       // 사전 목업 전체
+      {y: 1605, s: 0.82, move: 2600, hold: 5200, g: 'pages'},  // 사전 내지 1·2행을 한 화면에(살짝 줄여서 잘리지 않게)
+      {y: 3105, move: 2700, hold: 5500, g: 'finale'},          // 총 6종 + 포스터(부채꼴 펼침 완료 후 머무는 시간)
     ]},
     5: {top: 4500, last: 'fan', stops: [
       {y: 640,  move: 1900, hold: 3500},                // 설문 화면 2장
@@ -157,6 +163,15 @@
   const EASE = 'cubic-bezier(.65,0,.35,1)';
   const OUT  = 'cubic-bezier(.22,1,.36,1)';
   const sleep = ms => new Promise(r => setTimeout(r, ms));
+  // 머무는 시간(wait): 시간이 다 되면 자동으로 다음으로, 화면을 클릭/터치하면 바로 다음 순서로 넘어감.
+  // 장면이 바뀌는 모션 중에 한 클릭은 무시(모션이 꼬이지 않게). 클릭으로 넘어갔으면 true 반환.
+  let skipWait = null;
+  const wait = ms => new Promise(r => {
+    const id = setTimeout(() => done(false), t(ms));
+    const done = skipped => { clearTimeout(id); if (skipWait === done) skipWait = null; r(skipped); };
+    skipWait = done;
+  });
+  document.addEventListener('click', () => { if (skipWait) skipWait(true); });
   const kebab = s => s.replace(/[A-Z]/g, c => '-' + c.toLowerCase());
   const commit = (el, to) => { for (const k in to) el.style.setProperty(kebab(k), to[k]); };
 
@@ -352,7 +367,10 @@
     zOrder(pos);
     // 6번 밀면 한 바퀴 돌아 처음 배치로 돌아옴. 모든 카드가 한 번씩 가운데에 옴
     for (let step = 0; step < ws.length; step++) {
-      await sleep(t(CARD_HOLD));
+      if (await wait(CARD_HOLD)) {          // 클릭: 카루셀을 건너뛰고 다음 순서로 (카드 겹침 순서는 처음대로 복원)
+        zOrder(new Map(ws.map(w => [w, +w.dataset.k0])));
+        return true;
+      }
       const next = new Map(ws.map(w => { const k = pos.get(w); return [w, k === -2 ? 3 : k - 1]; }));
       zOrder(next);
       const ps = [];
@@ -373,24 +391,25 @@
       next.forEach((v, w) => pos.set(w, v));
       await Promise.all(ps);
     }
+    return false;
   }
 
   // 세로 페이지: 처음 화면에서 읽을 시간을 준 뒤, 구간별로 부드럽게 내려가며 아래 요소가 도착할 때 나타남
   async function playTall(idx) {
     const C = TALL[idx];
-    await sleep(t(C.top));
+    await wait(C.top);
     for (const s of C.stops) {
       const reveal = s.g ? enter(slides[idx], 0, s.g) : null;
       K = SLOW[idx] || 1;
-      const move = anim(cam, null, {transform: `translateY(${-s.y}px)`}, {d: s.move, ease: EASE});
+      const move = anim(cam, null, {transform: camT(s.y, s.s)}, {d: s.move, ease: EASE});
       K = 1;
       await move;
       if (s.g === C.last) {               // 마지막 연출은 끝까지 보여준 뒤 머무름
         await reveal;
-        if (C.after) await C.after();
-        await sleep(t(s.hold));
+        const skipped = C.after ? await C.after() : false;
+        if (!skipped) await wait(s.hold);
       } else {
-        await sleep(t(s.hold));
+        await wait(s.hold);
         if (reveal) await reveal;
       }
     }
@@ -403,7 +422,7 @@
       await transition(cur, i);
       if (GLOW[i]) curGlow = i;
       cur = i;
-      if (TALL[i]) await playTall(i); else await sleep(t(HOLD[i]));
+      if (TALL[i]) await playTall(i); else await wait(HOLD[i]);
       i = (i + 1) % slides.length;
     }
   }
