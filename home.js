@@ -2,7 +2,7 @@
 // 연결할 페이지가 정해지면 아래 주소만 바꾸면 됩니다.
 const LINKS = {
   'archive-btn': '#archive',
-  'about-btn': '#about',
+  'about-btn': 'about/',   // 아이패드용 자동 루프 페이지(about/index.html)
 };
 
 for (const [id, href] of Object.entries(LINKS)) {
